@@ -1,0 +1,132 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: gradeproject_db
+    environment:
+      POSTGRES_DB: gradingproject
+      POSTGRES_USER: gradeproject
+      POSTGRES_PASSWORD: gradeproject_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gradeproject -d gradingproject"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gradeproject_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: gradeproject_redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data
+    networks:
+      - gradeproject_network
+
+  web:
+    image: rbtm2006/gradesyncr:v1
+    container_name: gradeproject_web
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: production
+      SECRET_KEY: ${SECRET_KEY:-your-secret-key-change-in-production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-your-encryption-key-change-in-production}
+      DATABASE_URL: postgresql://gradeproject:gradeproject_password@db:5432/gradingproject
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      PYTHONDONTWRITEBYTECODE: 1
+    ports:
+      - "9876:9876"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - gradeproject_network
+    # Updated command for production (removed --debug)
+    command: uv run flask run --host=0.0.0.0 --port=9876
+
+  celery-worker:
+    image: rbtm2006/gradesyncr:v1
+    container_name: gradeproject_celery_worker
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: production
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-your-encryption-key-change-in-production}
+      DATABASE_URL: postgresql://gradeproject:gradeproject_password@db:5432/gradingproject
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      PYTHONDONTWRITEBYTECODE: 1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - gradeproject_network
+    entrypoint: ["./docker-entrypoint-celery.sh"]
+    command: uv run celery -A celery_worker.celery worker --loglevel=info
+
+  celery-beat:
+    image: rbtm2006/gradesyncr:v1
+    container_name: gradeproject_celery_beat
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: production
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-your-encryption-key-change-in-production}
+      DATABASE_URL: postgresql://gradeproject:gradeproject_password@db:5432/gradingproject
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      PYTHONDONTWRITEBYTECODE: 1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - gradeproject_network
+    entrypoint: ["./docker-entrypoint-celery.sh"]
+    command: uv run celery -A celery_worker.celery beat --loglevel=info
+
+  flower:
+    image: rbtm2006/gradesyncr:v1
+    container_name: gradeproject_flower
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      PYTHONDONTWRITEBYTECODE: 1
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - gradeproject_network
+    command: uv run celery -A celery_worker.celery flower --port=5555
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  gradeproject_network:
+    driver: bridge
